@@ -156,8 +156,15 @@ class _TTLCache:
 _cache = _TTLCache(CACHE_SIZE, CACHE_TTL_S)
 
 
-def _cache_key(team: str, tier: str, messages: list[dict], kwargs: dict) -> str:
-    blob = json.dumps([team, tier, messages, sorted(kwargs.items())],
+def _cache_key(team: str, tier: str, messages: list[dict], kwargs: dict,
+               prompt_version: str | None = None) -> str:
+    # prompt_version is an explicit invalidation handle: bump the version of the
+    # prompt that produced `messages` (e.g. prompts.fingerprint("writer")) and
+    # every cached answer formed under the old wording misses. It is additive to
+    # the message text itself, so a caller that renders its system prompt into
+    # `messages` is already covered; pass it when the prompt lives OUTSIDE the
+    # messages (applied downstream, or trimmed before it reaches the cache).
+    blob = json.dumps([team, tier, messages, sorted(kwargs.items()), prompt_version],
                        sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
@@ -320,6 +327,7 @@ def complete(
     team: str = "default",
     api_key: str | None = None,
     tier: str | None = None,
+    prompt_version: str | None = None,
     cache: bool = True,
     policy_check: bool = True,
     allow_escalation: bool = False,
@@ -335,6 +343,9 @@ def complete(
                       verified key, not from a caller-supplied string.
     tier            : override the classifier (force 'complex' for a known-hard
                       task, 'simple' to cap cost).
+    prompt_version  : optional invalidation handle folded into the cache key.
+                      Pass prompts.fingerprint("writer", ...) so bumping a prompt
+                      version cold-starts exactly the answers it produced.
     allow_escalation: after a cheap-tier answer, if escalate_if(answer) is true,
                       retry once at 'complex'. This is the video's "escalate to
                       the larger model only when complexity demands it".
@@ -382,7 +393,7 @@ def complete(
     chosen_tier = tier or cx.tier
 
     # 4. Cache.
-    key = _cache_key(team, chosen_tier, messages, kwargs)
+    key = _cache_key(team, chosen_tier, messages, kwargs, prompt_version)
     if cache and (hit := _cache.get(key)) is not None:
         _record({**base, "tier": chosen_tier, "node": hit.node, "cached": 1,
                  "elapsed_ms": 0.0, "reason": "cache hit"})

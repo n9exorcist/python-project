@@ -39,6 +39,7 @@ from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from guardrails import make_input_guardrail_node, route_after_input_guard, scan_output
+import prompts as P
 
 WORKERS = ("researcher", "web", "trading")
 MAX_DELEGATIONS = 4    # supervisor loop guard
@@ -282,21 +283,7 @@ def build_supervisor_graph(llm, mcp_tools, checkpointer, use_llm_guard: bool = F
             return {"next_agent": "FINISH"}
 
         current_q = _latest_question(state.get("messages", []))
-        sys = (
-            "You are the SUPERVISOR of a market-analysis team.\n"
-            f"The user's CURRENT question is: {current_q}\n"
-            "Earlier questions in the conversation are ALREADY ANSWERED -- ignore them. "
-            "Decide who should act NEXT to answer the CURRENT question:\n"
-            "- researcher: internal corporate records, company financials, Accenture docs, "
-            "safe-haven / sector notes from the knowledge base\n"
-            "- web: live news, current market reaction, anything needing the internet\n"
-            "- trading: today's Green/Red signal, or verifying executed trades in the database\n"
-            "- FINISH: enough information has been gathered to answer, OR the question is "
-            "general knowledge needing no lookup.\n\n"
-            "Reply FINISH only if the CURRENT question has been answered in this turn, or "
-            "needs no lookup. If no specialist has run for the CURRENT question yet, delegate.\n"
-            "Reply with exactly ONE word: researcher, web, trading, or FINISH."
-        )
+        sys = P.supervisor(current_q)
         # Compact digest, NOT the full message list -- see _supervisor_digest.
         digest = _supervisor_digest(state.get("messages", []))
         resp = await llm.ainvoke([
@@ -370,46 +357,23 @@ def build_supervisor_graph(llm, mcp_tools, checkpointer, use_llm_guard: bool = F
                 }
 
             active_llm = llm_spec
-            extra = " Use your tool(s) when a lookup is needed; otherwise answer directly."
-
-            # Name the tools this specialist actually holds.
-            #
-            # Without this the model reaches for a sibling's tool and the whole
-            # request dies at the provider, not in our code:
-            #
-            #   Tool call validation failed: attempted to call tool
-            #   'mcp_search_the_web' which was not in request.tools
-            #
-            # A question needing two sources is the supervisor's job to route,
-            # one specialist at a time -- so the instruction is to report what
-            # this one can find and say what is still missing, rather than to
-            # improvise across a boundary the API enforces.
-            have = ", ".join(tool_names) if tool_names else "none"
-            sys = (
-                f"You are the {name} specialist on a market-analysis team. {focus}{extra} "
-                f"The ONLY tools available to you are: {have}. Any other tool belongs "
-                "to a different specialist and calling it fails the whole request. "
-                "If the question also needs something you cannot reach, answer the part "
-                "you can and state plainly what is still needed. "
-                "Format dates for tools as DD-MM-YYYY. The current year is 2026."
-            )
+            # The specialist prompt -- including the "only these tools" guard that
+            # stops the model reaching for a sibling's tool (a boundary the
+            # provider enforces with a hard request failure) -- lives in prompts.py
+            # under SPECIALIST_VERSION.
+            sys = P.specialist(name, focus, tuple(tool_names))
             resp = await active_llm.ainvoke([SystemMessage(content=sys)] + _fit(msgs))
             return {"messages": [resp], "active_agent": name, "tool_rounds": tool_rounds}
         return specialist
 
     researcher_node = make_specialist(
-        "researcher", llm_researcher,
-        "You look up internal corporate records, company financials, and knowledge-base notes. "
-        "For market cycles, the Gold-Silver ratio, or the house view on a sector, read the "
-        "Market Cycles note directly rather than searching for it.",
+        "researcher", llm_researcher, P.SPECIALIST_FOCUS["researcher"],
         tool_names=[t.name for t in researcher_tools])
     web_node = make_specialist(
-        "web", llm_web,
-        "You search the live web for current news and market reaction.",
+        "web", llm_web, P.SPECIALIST_FOCUS["web"],
         tool_names=[t.name for t in web_tools])
     trading_node = make_specialist(
-        "trading", llm_trading,
-        "You read today's trading signal and verify executed trades in the local database.",
+        "trading", llm_trading, P.SPECIALIST_FOCUS["trading"],
         tool_names=[t.name for t in trading_tools])
 
     def route_specialist(state: GraphState) -> Literal["tools", "supervisor"]:
@@ -420,18 +384,7 @@ def build_supervisor_graph(llm, mcp_tools, checkpointer, use_llm_guard: bool = F
 
     # ------------------------- WRITER (with output guardrail) -------------------------
     async def writer_node(state: GraphState):
-        prompt = (
-            "You are a senior market analyst. Write the final answer for the user using the "
-            "gathered context in the conversation.\n"
-            "RULES:\n"
-            "- Do not mention internal tool mechanics or the team structure.\n"
-            "- Be concise, direct, and professional.\n"
-            "- If information was not found, say clearly what is missing rather than inventing it."
-        )
-        reflection = state.get("reflection")
-        if reflection:
-            prompt += (f"\n\nA reviewer flagged an issue with your previous draft: {reflection}\n"
-                       "Rewrite the answer to fix it.")
+        prompt = P.writer(state.get("reflection"))
 
         resp = await llm.ainvoke(
             [SystemMessage(content=prompt)] + _fit(state.get("messages", [])) +
@@ -513,31 +466,7 @@ def build_supervisor_graph(llm, mcp_tools, checkpointer, use_llm_guard: bool = F
         print(f"--- [REFLECT] evidence: {n_now} result(s) this turn + "
               f"{n_then} earlier, {len(evidence):,} chars ---")
 
-        sys = (
-            "You are a strict reviewer. Given the user's QUESTION, the RETRIEVED "
-            "CONTEXT the tools returned, and the assistant's ANSWER, decide if the "
-            "answer directly and accurately addresses the question.\n"
-            "Reply 'PASS' if the answer is good, or 'REVISE: <one specific fix>' if "
-            "it is vague, off-topic, or makes claims the context does not support."
-        )
-        if evidence:
-            sys += (
-                "\n\nRETRIEVED CONTEXT IS NOT EMPTY. The tools ran and returned the "
-                "material below, so the assistant HAD it.\n"
-                "- If the answer says the information is unavailable, that it cannot "
-                "search, or that it lacks access, while the context contains the "
-                "answer, REVISE and instruct it to answer FROM the retrieved context. "
-                "That is the worst failure available here and it must not pass.\n"
-                "- Never instruct the assistant to claim it lacks access to something "
-                "the context shows it retrieved.\n"
-                "- Never instruct it to fall back on its own training data; the "
-                "context outranks what the model believes."
-            )
-        else:
-            sys += (
-                "\n\nNo tool returned anything this turn, so correctly stating that "
-                "the information is unavailable counts as PASS."
-            )
+        sys = P.reflect(bool(evidence))
 
         user = f"QUESTION: {question}\n\nANSWER: {answer}"
         if evidence:
