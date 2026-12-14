@@ -2,7 +2,7 @@ name = "Dikshitha"
 
 count = 0
 print(f"name: {name}")
-print(type(name))
+print(f"name type:{type(name)}")
 cha_count = list(name)
 print(type(cha_count))
 """
