@@ -1,23 +1,14 @@
-name = 'Robin is robin in Rolland'
+def findbig(num):
 
-def testPractice(name):
+    biggestnumber = num[0]
 
-    lname = name.lower()
+    for no in num:
 
-    print(f"lname", lname)
+        if no >  biggestnumber:
 
-    context = ""
+            biggestnumber = no
 
-    for char in lname:
+    return biggestnumber
 
-        if char.isalpha() or char == " ":
 
-            context += char
-
-            print(f"context", context)
-
-            return context
-
-    findSecondname 
-
-            
+print("find", findbig([2, 9, 3, 8]))

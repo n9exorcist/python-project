@@ -1,32 +1,21 @@
-# Write a function that:
-# - Takes a number
-# - Returns True if prime
-# - Returns False if not prime
+# Task 5: Palindrome Number
+# Input  : 121    Output: True
+# Input  : 123    Output: False
 
-# Prime = only divisible by 1 and itself
-# 2, 3, 5, 7, 11, 13, 17, 19, 23...
+def palin(number):
 
-# Input  : 7   Output: True
-# Input  : 10  Output: False
+    print("number", type(number))
 
-# Hint:
-# for i in range(2, number):
-#     if number % i == 0:
-#         ???
+    text = str(number)
 
+    print("text", type(text))
 
-def primeCheck(number):
+    if text == text[::-1]:
 
-    for i in range(2, number):
+        return True
 
-        if number % i == 0:
+    else:
 
-            return False
+        return False
 
-        
-
-    return True
-
-www =  primeCheck(6)   
-
-print(f"ww",www)
+print(palin(121))
