@@ -1,21 +1,28 @@
-# Task 5: Palindrome Number
-# Input  : 121    Output: True
-# Input  : 123    Output: False
+# Rotate a list by one step to the right
+# Input  : [1, 2, 3, 4]   Output: [4, 1, 2, 3]
+# Input  : [5]            Output: [5]
 
-def palin(number):
+def rotateKey(num):
 
-    print("number", type(number))
+    numbers = num[-1]
 
-    text = str(number)
+    print(numbers)
 
-    print("text", type(text))
+    numbersRest = []
 
-    if text == text[::-1]:
 
-        return True
+    for nums in num:
 
-    else:
+        if nums != numbers:
 
-        return False
+            numbersRest.append(nums)
 
-print(palin(121))
+            print("numbersRest", numbersRest)
+
+    rerun = [numbers] + numbersRest
+
+    return rerun
+
+
+
+print(rotateKey([1, 2, 3, 4]))
